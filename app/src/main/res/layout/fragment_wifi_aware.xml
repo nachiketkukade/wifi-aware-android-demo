@@ -28,6 +28,43 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:text="Mode"
+            android:layout_marginStart="32dp"
+            android:layout_marginEnd="32dp"
+            android:layout_marginBottom="4dp" />
+
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/mode_toggle_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginStart="32dp"
+            android:layout_marginEnd="32dp"
+            android:layout_marginBottom="16dp"
+            app:singleSelection="true"
+            app:selectionRequired="true"
+            app:checkedButton="@+id/btn_mode_echo">
+
+            <Button
+                android:id="@+id/btn_mode_echo"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Echo" />
+
+            <Button
+                android:id="@+id/btn_mode_iperf"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="iPerf" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:text="Service Type"
             android:layout_marginStart="32dp"
             android:layout_marginEnd="32dp"
@@ -84,7 +121,7 @@
             android:id="@+id/btn_udp_server"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Discover UDP Servers"
+            android:text="Discover Echo Servers"
             android:textSize="18sp"
             android:paddingTop="16dp"
             android:paddingBottom="16dp"
@@ -129,7 +166,7 @@
             android:id="@+id/discovery_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Discovering UDP Servers..."
+            android:text="Discovering Servers..."
             android:textSize="20sp"
             android:textStyle="bold"
             android:gravity="center"

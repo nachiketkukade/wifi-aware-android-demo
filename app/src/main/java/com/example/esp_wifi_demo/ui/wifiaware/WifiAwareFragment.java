@@ -44,6 +44,13 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
 
     private static final String TAG = "WifiAwareFragment";
 
+    private static final String ECHO_SERVICE_TYPE = "ESP-Demo";
+    private static final String IPERF_SERVICE_TYPE = "ESP-iperf";
+
+    private enum Mode { ECHO, IPERF }
+
+    private Mode currentMode = Mode.ECHO;
+
     private FragmentWifiAwareBinding binding;
     private NanUtilities nanUtilities;
     private ServiceAdapter peersAdapter;
@@ -99,6 +106,13 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
                 binding.passphraseInput.setText("");
             }
         });
+
+        binding.modeToggleGroup.addOnButtonCheckedListener((group, checkedId, isChecked) -> {
+            if (!isChecked) return;
+            applyMode(checkedId == binding.btnModeIperf.getId() ? Mode.IPERF : Mode.ECHO);
+        });
+        applyMode(binding.modeToggleGroup.getCheckedButtonId() == binding.btnModeIperf.getId()
+                ? Mode.IPERF : Mode.ECHO);
 
         binding.btnUdpServer.setOnClickListener(v -> {
             String serviceType = binding.serviceTypeInput.getText().toString().trim();
@@ -199,6 +213,38 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
         });
     }
 
+    /**
+     * Switch between Echo and iPerf modes. The service type field is reset to the
+     * mode's default unless the user has typed a custom value.
+     */
+    private void applyMode(Mode mode) {
+        currentMode = mode;
+        String current = binding.serviceTypeInput.getText().toString().trim();
+        String newDefault = mode == Mode.IPERF ? IPERF_SERVICE_TYPE : ECHO_SERVICE_TYPE;
+        if (current.isEmpty()
+                || current.equals(ECHO_SERVICE_TYPE)
+                || current.equals(IPERF_SERVICE_TYPE)) {
+            binding.serviceTypeInput.setText(newDefault);
+        }
+        binding.serviceTypeInput.setHint(newDefault);
+        binding.btnUdpServer.setText(mode == Mode.IPERF
+                ? "Discover iPerf Servers" : "Discover Echo Servers");
+    }
+
+    /** Show only the actions that match the selected mode and protocol. */
+    private void updateConnectedActions() {
+        String protocol = controller.getCurrentProtocol();
+        boolean tcp = protocol != null && protocol.equalsIgnoreCase("TCP");
+        boolean iperf = currentMode == Mode.IPERF;
+
+        binding.btnSendUdp.setVisibility(!iperf && !tcp ? View.VISIBLE : View.GONE);
+        binding.btnSendTcp.setVisibility(!iperf && tcp ? View.VISIBLE : View.GONE);
+        binding.btnRunIperf.setVisibility(iperf ? View.VISIBLE : View.GONE);
+        binding.btnRunIperf.setEnabled(true);
+        binding.btnRunIperf.setText(tcp ? "Run iperf (TCP)" : "Run iperf (UDP)");
+        binding.espTitle.setText(iperf ? "ESP32 iPerf Client" : "ESP32 Echo Client");
+    }
+
     private void appendLog(String log) {
         if (binding != null && binding.udpLogs != null) {
             String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
@@ -246,6 +292,8 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
         binding.espControlPanel.setVisibility(View.GONE);
         binding.discoveryProgress.setVisibility(View.VISIBLE);
         binding.discoveryStatus.setText("Attaching to WiFi Aware...");
+        binding.discoveryTitle.setText(currentMode == Mode.IPERF
+                ? "Discovering iPerf Servers..." : "Discovering Echo Servers...");
 
         peersAdapter.updateServices(controller.getDiscoveredPeers());
 
@@ -290,7 +338,8 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
         if (binding == null) return;
         binding.discoveryProgress.setVisibility(View.GONE);
         if (services.isEmpty()) {
-            binding.discoveryStatus.setText("No UDP servers found");
+            binding.discoveryStatus.setText(currentMode == Mode.IPERF
+                    ? "No iPerf servers found" : "No echo servers found");
             binding.discoveryTitle.setText("Discovery Complete");
         } else {
             binding.discoveryStatus.setText("Tap a service to connect");
@@ -310,9 +359,7 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
         binding.discoveryPanel.setVisibility(View.GONE);
         binding.espControlPanel.setVisibility(View.VISIBLE);
         binding.udpLogs.setText("Logs:\nConnected to " + instanceName + "\n");
-        String protocol = controller.getCurrentProtocol();
-        boolean tcp = protocol != null && protocol.equalsIgnoreCase("TCP");
-        binding.btnRunIperf.setText(tcp ? "Run iperf (TCP)" : "Run iperf (UDP)");
+        updateConnectedActions();
         Toast.makeText(requireContext(), "Connected!", Toast.LENGTH_SHORT).show();
     }
 
