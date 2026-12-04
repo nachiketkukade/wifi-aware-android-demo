@@ -15,6 +15,8 @@ import android.widget.TextView;
 
 import com.google.android.material.navigation.NavigationView;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.navigation.NavController;
 import androidx.navigation.Navigation;
@@ -23,12 +25,22 @@ import androidx.navigation.ui.NavigationUI;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.example.esp_wifi_demo.core.WifiAwarePermissions;
 import com.example.esp_wifi_demo.databinding.ActivityMainBinding;
 
 public class MainActivity extends AppCompatActivity {
 
     private AppBarConfiguration mAppBarConfiguration;
     private ActivityMainBinding binding;
+    private final ActivityResultLauncher<String[]> permissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),
+                    result -> {
+                        if (!WifiAwarePermissions.hasAll(this)) {
+                            android.widget.Toast.makeText(this,
+                                    "Wi-Fi Aware needs the requested permissions to discover and connect",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                        }
+                    });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,6 +59,13 @@ public class MainActivity extends AppCompatActivity {
         NavController navController = Navigation.findNavController(this, R.id.nav_host_fragment_content_main);
         NavigationUI.setupActionBarWithNavController(this, navController, mAppBarConfiguration);
         NavigationUI.setupWithNavController(navigationView, navController);
+
+        // Ask for the Wi-Fi Aware runtime permissions up front, so discovery
+        // (from the UI or the ADB automation service) does not fail on them.
+        String[] missing = WifiAwarePermissions.missing(this);
+        if (missing.length > 0) {
+            permissionLauncher.launch(missing);
+        }
 
         // Start CLI automation service in the background for backward compatibility with ADB scripts
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {

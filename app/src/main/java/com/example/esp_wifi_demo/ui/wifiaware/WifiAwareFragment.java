@@ -29,6 +29,7 @@ import androidx.fragment.app.Fragment;
 
 import com.example.esp_wifi_demo.WifiAwareUdpClient;
 import com.example.esp_wifi_demo.core.WifiAwareController;
+import com.example.esp_wifi_demo.core.WifiAwarePermissions;
 import com.example.esp_wifi_demo.databinding.FragmentWifiAwareBinding;
 import com.example.esp_wifi_demo.library.nan.NanUtilities;
 import com.example.esp_wifi_demo.library.nan.NanServiceInfo;
@@ -75,8 +76,12 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
                         }
                     }
 
+                    Runnable action = pendingPermissionAction;
+                    pendingPermissionAction = null;
                     if (allGranted) {
-                        showCapabilitiesDialog();
+                        if (action != null) {
+                            action.run();
+                        }
                     } else {
                         Toast.makeText(requireContext(),
                                 "Permissions required for WiFi Aware",
@@ -253,13 +258,22 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
         }
     }
 
-    private void checkPermissionsAndShowCapabilities() {
-        if (ContextCompat.checkSelfPermission(requireContext(),
-                Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(new String[]{Manifest.permission.ACCESS_FINE_LOCATION});
+    // Runs once the permission request launched for it is fully granted
+    private Runnable pendingPermissionAction;
+
+    /** Run action now if Wi-Fi Aware permissions are granted, else ask first. */
+    private void runWithPermissions(Runnable action) {
+        String[] missing = WifiAwarePermissions.missing(requireContext());
+        if (missing.length == 0) {
+            action.run();
         } else {
-            showCapabilitiesDialog();
+            pendingPermissionAction = action;
+            permissionLauncher.launch(missing);
         }
+    }
+
+    private void checkPermissionsAndShowCapabilities() {
+        runWithPermissions(this::showCapabilitiesDialog);
     }
 
     private void showCapabilitiesDialog() {
@@ -287,6 +301,10 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
 
 
     private void startDiscoveryUI(String passphrase, String serviceType, String protocol) {
+        if (!WifiAwarePermissions.hasAll(requireContext())) {
+            runWithPermissions(() -> startDiscoveryUI(passphrase, serviceType, protocol));
+            return;
+        }
         binding.mainContent.setVisibility(View.GONE);
         binding.discoveryPanel.setVisibility(View.VISIBLE);
         binding.espControlPanel.setVisibility(View.GONE);

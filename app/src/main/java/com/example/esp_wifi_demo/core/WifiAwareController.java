@@ -108,6 +108,15 @@ public class WifiAwareController {
             return;
         }
 
+        String[] missing = WifiAwarePermissions.missing(context);
+        if (missing.length > 0) {
+            String reason = "Missing permissions: " + String.join(", ", missing)
+                    + " (open the app and grant them)";
+            Log.e(TAG, reason);
+            notifyDiscoveryFailed(reason);
+            return;
+        }
+
         try {
             wifiAwareManager.attach(new AttachCallback() {
                 @Override
