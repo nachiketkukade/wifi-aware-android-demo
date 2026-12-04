@@ -184,7 +184,9 @@ public class WifiAwareUdpClient {
                 }
             });
 
-            boolean sent = transport.sendSrvRequest(
+            // Request the NDP directly; Transport reads the port from the NDP
+            // and only falls back to the SRV follow-up if the NDP carried none.
+            transport.connect(
                     discoverUdpServer.getNanManager().getSession(discoverUdpServer.getDiscoverListener()),
                     service.getPeerHandle(),
                     new Transport.TransportCallback() {
@@ -212,10 +214,6 @@ public class WifiAwareUdpClient {
                             callback.onError("Connection failed: " + error);
                         }
                     });
-
-            if (!sent) {
-                callback.onError("Failed to send SRV request");
-            }
         }
 
         private void setupUdpSocket(UdpCallback callback) throws IOException {
