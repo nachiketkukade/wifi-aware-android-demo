@@ -100,6 +100,20 @@ public class WifiAwareUdpClient {
                         messageHandler.onMessageReceived(peerHandle, message);
                     }
                 }
+
+                @Override
+                public void onMessageSendSucceeded(int messageId) {
+                    if (messageHandler != null) {
+                        messageHandler.onMessageSendSucceeded(messageId);
+                    }
+                }
+
+                @Override
+                public void onMessageSendFailed(int messageId) {
+                    if (messageHandler != null) {
+                        messageHandler.onMessageSendFailed(messageId);
+                    }
+                }
             };
 
             nanManager.discoverServices(fullServiceType, NanManager.PROTOCOL_NAN, discoverListener);
@@ -130,6 +144,8 @@ public class WifiAwareUdpClient {
 
         public interface MessageHandler {
             void onMessageReceived(PeerHandle peerHandle, byte[] message);
+            default void onMessageSendSucceeded(int messageId) { }
+            default void onMessageSendFailed(int messageId) { }
         }
 
         private MessageHandler messageHandler;
@@ -177,10 +193,23 @@ public class WifiAwareUdpClient {
 
             Log.d(TAG, "Starting connection to " + service.getServiceName());
 
-            discoverUdpServer.setMessageHandler((peerHandle, message) -> {
-                boolean handled = transport.onMessageReceived(message);
-                if (handled) {
-                    Log.d(TAG, "SRV Response processed by Transport");
+            discoverUdpServer.setMessageHandler(new DiscoverUdpServer.MessageHandler() {
+                @Override
+                public void onMessageReceived(PeerHandle peerHandle, byte[] message) {
+                    boolean handled = transport.onMessageReceived(message);
+                    if (handled) {
+                        Log.d(TAG, "SRV Response processed by Transport");
+                    }
+                }
+
+                @Override
+                public void onMessageSendSucceeded(int messageId) {
+                    transport.onMessageSendSucceeded(messageId);
+                }
+
+                @Override
+                public void onMessageSendFailed(int messageId) {
+                    transport.onMessageSendFailed(messageId);
                 }
             });
 
