@@ -48,6 +48,10 @@ public class NanManager {
         
         // NAN Specific callback for receiving messages
         void onMessageReceived(PeerHandle peerHandle, byte[] message);
+
+        // Result of a sendMessage() on the discovery session
+        default void onMessageSendSucceeded(int messageId) { }
+        default void onMessageSendFailed(int messageId) { }
     }
 
     /**
@@ -133,6 +137,18 @@ public class NanManager {
             public void onMessageReceived(@NonNull PeerHandle peerHandle, byte[] message) {
                 super.onMessageReceived(peerHandle, message);
                 listener.onMessageReceived(peerHandle, message);
+            }
+
+            @Override
+            public void onMessageSendSucceeded(int messageId) {
+                super.onMessageSendSucceeded(messageId);
+                listener.onMessageSendSucceeded(messageId);
+            }
+
+            @Override
+            public void onMessageSendFailed(int messageId) {
+                super.onMessageSendFailed(messageId);
+                listener.onMessageSendFailed(messageId);
             }
 
             @Override

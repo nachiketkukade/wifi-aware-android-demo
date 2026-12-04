@@ -10,6 +10,8 @@ import android.net.wifi.aware.PeerHandle;
 import android.net.wifi.aware.WifiAwareNetworkInfo;
 import android.net.wifi.aware.WifiAwareNetworkSpecifier;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -27,16 +29,25 @@ import java.net.Socket;
 /**
  * Transport layer for WiFi Aware NAN Data Path connections
  *
- * Handles the complete connection flow:
- * 1. Send empty follow-up (SRV request)
- * 2. Wait for SRV response containing port info
- * 3. Establish NDP (NAN Data Path)
+ * Connection flow ({@link #connect}):
+ * 1. Establish NDP (NAN Data Path) straight after discovery
+ * 2. Take the peer port from the NDP exchange ({@link WifiAwareNetworkInfo#getPort()})
+ * 3. Only if the NDP carried no port, send an empty-GSP follow-up (SRV request)
+ *    over the discovery session and wait for the SRV response
  * 4. Create socket and return to caller
+ *
+ * The legacy flow ({@link #sendSrvRequest}: follow-up first, NDP after the SRV
+ * response) is kept for peers that need it.
  */
 @RequiresApi(api = Build.VERSION_CODES.Q)
 public class Transport {
     private static final String TAG = "NAN_Transport";
     private static final int SRV_REQUEST_MESSAGE_ID = 100;
+    // Post-NDP SRV follow-up: resent only when Android reports the send as
+    // failed (onMessageSendFailed), up to SRV_FOLLOWUP_MAX_RETRIES times.
+    private static final int SRV_FOLLOWUP_MAX_RETRIES = 3;
+    // Give up if no SRV response arrives this long after the last send.
+    private static final int SRV_RESPONSE_TIMEOUT_MS = 5000;
     private static final int SOCKET_CONNECT_TIMEOUT_MS = 10000;
     private static final int SOCKET_READ_TIMEOUT_MS = 30000;
 
@@ -45,7 +56,7 @@ public class Transport {
     private Network nanNetwork;
     private ConnectivityManager.NetworkCallback networkCallback;
     private Inet6Address peerIpv6;
-    private boolean isConnected = false;
+    private volatile boolean isConnected = false;
 
     // Connection state
     private DiscoverySession currentSession;
@@ -56,6 +67,21 @@ public class Transport {
     // Secure datapath
     private String pskPassphrase = null;
     private volatile boolean ndpRequested = false;
+    // NDP is up but carried no port; waiting for the follow-up SRV response
+    private volatile boolean awaitingSrvAfterNdp = false;
+    // The post-NDP SRV fallback has been started for this NDP; do not start it
+    // again from a later onCapabilitiesChanged()
+    private volatile boolean srvFallbackTried = false;
+    // Post-NDP follow-up state; only touched on the main thread
+    private int srvFollowupAttempt = 0;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable srvResponseTimeout = () -> {
+        if (!awaitingSrvAfterNdp) {
+            return;
+        }
+        Log.e(TAG, "No SRV response within " + SRV_RESPONSE_TIMEOUT_MS + " ms of the last follow-up");
+        failSrvFallback("Peer sent no port (NDP or SRV follow-up)");
+    };
     private int ndpDelayMs = 3000; // Responder-readiness delay
     private boolean persistentSocketEnabled = true;
 
@@ -119,7 +145,33 @@ public class Transport {
     }
 
     /**
-     * Connect to a peer over NAN Data Path and create a socket
+     * Connect to a peer over NAN Data Path without a follow-up exchange first.
+     *
+     * The NDP is requested straight away. The peer's port is read from the NDP
+     * exchange ({@link WifiAwareNetworkInfo#getPort()}). If the NDP carried no
+     * port, an empty-GSP follow-up is sent once the datapath is up and the port
+     * is taken from the SRV response; the caller must keep forwarding discovery
+     * messages to {@link #onMessageReceived(byte[])} for that fallback.
+     *
+     * @param discoverySession The active discovery session
+     * @param peerHandle PeerHandle of the peer to connect to
+     * @param callback Callback for connection events
+     */
+    public void connect(DiscoverySession discoverySession, PeerHandle peerHandle,
+            TransportCallback callback) {
+        this.currentSession = discoverySession;
+        this.currentPeerHandle = peerHandle;
+        this.currentCallback = callback;
+        this.peerPort = 0;
+        this.awaitingSrvAfterNdp = false;
+        this.srvFallbackTried = false;
+
+        Log.d(TAG, "connect: requesting NDP directly (no SRV follow-up)");
+        scheduleNdp();
+    }
+
+    /**
+     * Connect to a peer over NAN Data Path and create a socket (legacy flow)
      *
      * Flow:
      * 1. Send empty follow-up (SRV request) to peer
@@ -164,9 +216,26 @@ public class Transport {
         Log.d(TAG, "### onSrvResponseReceived: ENTERED, srvData=" + (srvData != null ? srvData.toString() : "null"));
         if (srvData == null) {
             Log.e(TAG, "### onSrvResponseReceived: SRV response data is null - bailing");
-            if (currentCallback != null) {
+            if (awaitingSrvAfterNdp) {
+                failSrvFallback("Invalid SRV response");
+            } else if (currentCallback != null) {
                 currentCallback.onError("Invalid SRV response");
             }
+            return;
+        }
+
+        // NDP already up without a port: this response completes the connection
+        if (awaitingSrvAfterNdp) {
+            if (srvData.port <= 0 || srvData.port > 65535) {
+                Log.e(TAG, "### onSrvResponseReceived: SRV response after NDP has no valid port");
+                failSrvFallback("Peer sent no port (NDP or SRV follow-up)");
+                return;
+            }
+            awaitingSrvAfterNdp = false;
+            mainHandler.removeCallbacks(srvResponseTimeout);
+            peerPort = srvData.port;
+            Log.d(TAG, "### onSrvResponseReceived: port " + peerPort + " from SRV follow-up (NDP carried none)");
+            finishConnect();
             return;
         }
 
@@ -178,28 +247,178 @@ public class Transport {
         }
 
         Log.d(TAG, "### onSrvResponseReceived: Port=" + peerPort + ", Hostname=" + srvData.hostname);
-        Log.d(TAG, "### onSrvResponseReceived: pskPassphrase=" + (pskPassphrase != null && !pskPassphrase.isEmpty() ? "SET (len=" + pskPassphrase.length() + ")" : "null/empty")
+        scheduleNdp();
+    }
+
+    /**
+     * Request the NDP, after the responder-readiness delay in secure mode.
+     */
+    private void scheduleNdp() {
+        Log.d(TAG, "### scheduleNdp: pskPassphrase=" + (pskPassphrase != null && !pskPassphrase.isEmpty() ? "SET (len=" + pskPassphrase.length() + ")" : "null/empty")
                 + ", ndpDelayMs=" + ndpDelayMs);
 
         // When using secure datapath, add a delay to give the publisher
         // time to register its NDP responder before we request the network
         if (pskPassphrase != null && !pskPassphrase.isEmpty() && ndpDelayMs > 0) {
-            Log.d(TAG, "### onSrvResponseReceived: Secure mode - scheduling establishNdp() after " + ndpDelayMs + "ms");
+            Log.d(TAG, "### scheduleNdp: Secure mode - scheduling establishNdp() after " + ndpDelayMs + "ms");
             new Thread(() -> {
                 try {
-                    Log.d(TAG, "### onSrvResponseReceived: delay thread sleeping " + ndpDelayMs + "ms");
                     Thread.sleep(ndpDelayMs);
-                    Log.d(TAG, "### onSrvResponseReceived: delay thread WOKE - calling establishNdp()");
                 } catch (InterruptedException e) {
-                    Log.w(TAG, "### onSrvResponseReceived: delay thread interrupted", e);
+                    Log.w(TAG, "### scheduleNdp: delay thread interrupted", e);
                     Thread.currentThread().interrupt();
                 }
                 establishNdp();
             }).start();
         } else {
-            Log.d(TAG, "### onSrvResponseReceived: Open mode - calling establishNdp() immediately");
+            Log.d(TAG, "### scheduleNdp: Open mode - calling establishNdp() immediately");
             establishNdp();
         }
+    }
+
+    /**
+     * NDP is up but carried no port: ask the peer for its SRV record over the
+     * discovery session. The response arrives via onMessageReceived(). The
+     * follow-up is resent only if Android reports the send as failed, up to
+     * SRV_FOLLOWUP_MAX_RETRIES times; a delivered follow-up is not resent.
+     */
+    private void requestSrvAfterNdp() {
+        srvFallbackTried = true;
+        if (currentSession == null || currentPeerHandle == null) {
+            failSrvFallback("No port from NDP and no session for SRV follow-up");
+            return;
+        }
+        awaitingSrvAfterNdp = true;
+        // Discovery-session callbacks arrive on the main thread; keep the
+        // follow-up state there too.
+        mainHandler.post(() -> {
+            srvFollowupAttempt = 0;
+            Log.d(TAG, "NDP carried no port, requesting SRV via follow-up");
+            sendSrvFollowup();
+        });
+    }
+
+    private int srvFollowupMessageId() {
+        return SRV_REQUEST_MESSAGE_ID + srvFollowupAttempt;
+    }
+
+    private void sendSrvFollowup() {
+        if (!awaitingSrvAfterNdp) {
+            return;
+        }
+        DiscoverySession session = currentSession;
+        PeerHandle peer = currentPeerHandle;
+        if (session == null || peer == null) {
+            return;
+        }
+        mainHandler.removeCallbacks(srvResponseTimeout);
+        mainHandler.postDelayed(srvResponseTimeout, SRV_RESPONSE_TIMEOUT_MS);
+        try {
+            session.sendMessage(peer, srvFollowupMessageId(), NanUtilities.createEmptyGspSsi());
+            Log.d(TAG, "SRV follow-up sent (attempt " + (srvFollowupAttempt + 1) + "/"
+                    + (SRV_FOLLOWUP_MAX_RETRIES + 1) + ", id=" + srvFollowupMessageId() + ")");
+        } catch (Exception e) {
+            Log.w(TAG, "SRV follow-up sendMessage threw", e);
+            onMessageSendFailed(srvFollowupMessageId());
+        }
+    }
+
+    /**
+     * Forwarded from the discovery session: the follow-up reached the peer.
+     * Nothing is resent; the SRV response (or the response timeout) follows.
+     */
+    public void onMessageSendSucceeded(int messageId) {
+        if (awaitingSrvAfterNdp && messageId == srvFollowupMessageId()) {
+            Log.d(TAG, "SRV follow-up delivered (id=" + messageId + "), waiting for SRV response");
+        }
+    }
+
+    /**
+     * Forwarded from the discovery session: the follow-up was not delivered.
+     * Resend it, up to SRV_FOLLOWUP_MAX_RETRIES times.
+     */
+    public void onMessageSendFailed(int messageId) {
+        if (!awaitingSrvAfterNdp || messageId != srvFollowupMessageId()) {
+            return;
+        }
+        if (srvFollowupAttempt < SRV_FOLLOWUP_MAX_RETRIES) {
+            srvFollowupAttempt++;
+            Log.w(TAG, "SRV follow-up send failed (id=" + messageId + "), retry "
+                    + srvFollowupAttempt + "/" + SRV_FOLLOWUP_MAX_RETRIES);
+            sendSrvFollowup();
+            return;
+        }
+        Log.e(TAG, "SRV follow-up send failed after " + SRV_FOLLOWUP_MAX_RETRIES + " retries");
+        failSrvFallback("SRV follow-up could not be delivered");
+    }
+
+    /**
+     * Terminal failure of the post-NDP SRV fallback: stop waiting, tear the
+     * NDP down (there is no usable port, and the caller is not required to
+     * call release() on onError) and report the error once.
+     */
+    private void failSrvFallback(String error) {
+        awaitingSrvAfterNdp = false;
+        mainHandler.removeCallbacks(srvResponseTimeout);
+        teardownNdp();
+        TransportCallback cb = currentCallback;
+        if (cb != null) {
+            cb.onError(error);
+        }
+    }
+
+    /**
+     * Unregister the network callback, which terminates the NDP. Unregistering
+     * does not deliver onLost(), so the connection state is cleared here.
+     */
+    private void teardownNdp() {
+        ConnectivityManager.NetworkCallback cbToRemove = networkCallback;
+        networkCallback = null;
+        if (cbToRemove != null) {
+            try {
+                Log.d(TAG, "Tearing down NDP after SRV fallback failure");
+                connectivityManager.unregisterNetworkCallback(cbToRemove);
+            } catch (Exception e) {
+                Log.w(TAG, "Error unregistering network callback: " + e.getMessage());
+            }
+        }
+        isConnected = false;
+        ndpRequested = false;
+        nanNetwork = null;
+        peerIpv6 = null;
+    }
+
+    /**
+     * NDP is up and the port is known: hand the connection to the caller.
+     */
+    private void finishConnect() {
+        if (isConnected || nanNetwork == null || peerIpv6 == null) {
+            return;
+        }
+        isConnected = true;
+        // release() can clear currentCallback from another thread
+        final TransportCallback cb = currentCallback;
+        final Inet6Address peer = peerIpv6;
+
+        if (!persistentSocketEnabled) {
+            Log.d(TAG, "NDP ready; persistent TCP socket disabled");
+            if (cb != null) {
+                cb.onConnected(null, peer);
+            }
+            return;
+        }
+
+        // Create persistent socket in background thread
+        new Thread(() -> {
+            if (createPersistentSocket()) {
+                Log.d(TAG, "Persistent socket created, NDP ready for HTTP");
+                if (cb != null) {
+                    cb.onConnected(persistentSocket, peer);
+                }
+            } else if (cb != null) {
+                cb.onError("Failed to create persistent socket");
+            }
+        }).start();
     }
 
     /**
@@ -300,28 +519,25 @@ public class Transport {
                 WifiAwareNetworkInfo awareInfo =
                         (WifiAwareNetworkInfo) networkCapabilities.getTransportInfo();
 
-                if (awareInfo != null && !isConnected) {
+                if (awareInfo != null && !isConnected && !awaitingSrvAfterNdp
+                        && !srvFallbackTried) {
                     peerIpv6 = awareInfo.getPeerIpv6Addr();
-                    Log.d(TAG, "Peer IPv6: " + peerIpv6 + ", Port: " + peerPort);
+                    int ndpPort = awareInfo.getPort();
+                    int ndpProto = awareInfo.getTransportProtocol();
+                    Log.d(TAG, "Peer IPv6: " + peerIpv6 + ", NDP port: " + ndpPort
+                            + ", NDP transport protocol: " + ndpProto
+                            + ", SRV port: " + peerPort);
+                    if (ndpPort > 0) {
+                        peerPort = ndpPort;
+                        Log.d(TAG, "Using port " + peerPort + " from NDP");
+                    }
 
                     if (peerIpv6 != null && nanNetwork != null) {
-                        isConnected = true;
-
-                        if (!persistentSocketEnabled) {
-                            Log.d(TAG, "NDP ready; persistent TCP socket disabled");
-                            currentCallback.onConnected(null, peerIpv6);
-                            return;
+                        if (peerPort <= 0) {
+                            requestSrvAfterNdp();
+                        } else {
+                            finishConnect();
                         }
-
-                        // Create persistent socket in background thread
-                        new Thread(() -> {
-                            if (createPersistentSocket()) {
-                                Log.d(TAG, "Persistent socket created, NDP ready for HTTP");
-                                currentCallback.onConnected(persistentSocket, peerIpv6);
-                            } else {
-                                currentCallback.onError("Failed to create persistent socket");
-                            }
-                        }).start();
                     }
                 }
             }
@@ -334,6 +550,9 @@ public class Transport {
                 }
                 isConnected = false;
                 ndpRequested = false;
+                awaitingSrvAfterNdp = false;
+                srvFallbackTried = false;
+                mainHandler.removeCallbacks(srvResponseTimeout);
                 nanNetwork = null;
                 peerIpv6 = null;
                 if (currentCallback != null) {
@@ -588,6 +807,9 @@ public class Transport {
 
         isConnected = false;
         ndpRequested = false;
+        awaitingSrvAfterNdp = false;
+        srvFallbackTried = false;
+        mainHandler.removeCallbacks(srvResponseTimeout);
         nanNetwork = null;
         peerIpv6 = null;
         currentSession = null;
