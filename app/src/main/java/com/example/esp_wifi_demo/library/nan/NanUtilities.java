@@ -231,6 +231,24 @@ public class NanUtilities {
     static final int GSP_SUBATTR_BLOB = 0x06;
     static final int GSP_SUBATTR_VENDOR_SPECIFIC = 0xDD;
 
+    // IANA protocol numbers carried in the GSP Transport Protocol sub-attribute
+    // and reported by WifiAwareNetworkInfo.getTransportProtocol()
+    public static final int TRANSPORT_PROTO_UNKNOWN = -1;
+    public static final int TRANSPORT_PROTO_TCP = 6;
+    public static final int TRANSPORT_PROTO_UDP = 17;
+
+    /** True for the transport protocols this app can use (TCP or UDP). */
+    public static boolean isKnownTransportProtocol(int protocol) {
+        return protocol == TRANSPORT_PROTO_TCP || protocol == TRANSPORT_PROTO_UDP;
+    }
+
+    /** "TCP" / "UDP", or null when the protocol is absent or unsupported. */
+    public static String transportProtocolName(int protocol) {
+        if (protocol == TRANSPORT_PROTO_TCP) return "TCP";
+        if (protocol == TRANSPORT_PROTO_UDP) return "UDP";
+        return null;
+    }
+
     // SSI Header size (OUI + Protocol)
     static final int SSI_HEADER_SIZE = 4;
 
@@ -242,6 +260,8 @@ public class NanUtilities {
         public String instanceName;
         public byte[] txtInfo;
         public int port;
+        // IANA transport protocol number; TRANSPORT_PROTO_UNKNOWN when absent
+        public int protocol = TRANSPORT_PROTO_UNKNOWN;
         public String hostname;
         public Map<Integer, byte[]> rawAttributes = new HashMap<>();
 
@@ -251,6 +271,7 @@ public class NanUtilities {
                     "serviceName='" + serviceName + '\'' +
                     ", instanceName='" + instanceName + '\'' +
                     ", port=" + port +
+                    ", protocol=" + protocol +
                     ", hostname='" + hostname + '\'' +
                     ", txtInfoLen=" + (txtInfo != null ? txtInfo.length : 0) +
                     '}';
@@ -487,6 +508,13 @@ public class NanUtilities {
                     if (valueLen == 2) {
                         data.port = (value[0] & 0xFF) | ((value[1] & 0xFF) << 8);
                         Log.d(TAG, "Parsed port: " + data.port);
+                    }
+                    break;
+
+                case GSP_SUBATTR_TRANSPORT_PROTOCOL:
+                    if (valueLen == 1) {
+                        data.protocol = value[0] & 0xFF;
+                        Log.d(TAG, "Parsed transport protocol: " + data.protocol);
                     }
                     break;
 

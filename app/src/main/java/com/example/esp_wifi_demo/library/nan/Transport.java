@@ -31,9 +31,12 @@ import java.net.Socket;
  *
  * Connection flow ({@link #connect}):
  * 1. Establish NDP (NAN Data Path) straight after discovery
- * 2. Take the peer port from the NDP exchange ({@link WifiAwareNetworkInfo#getPort()})
- * 3. Only if the NDP carried no port, send an empty-GSP follow-up (SRV request)
- *    over the discovery session and wait for the SRV response
+ * 2. Take the peer port and transport protocol from the NDP exchange
+ *    ({@link WifiAwareNetworkInfo#getPort()},
+ *    {@link WifiAwareNetworkInfo#getTransportProtocol()})
+ * 3. Only if the NDP lacked either one, send an empty-GSP follow-up (SRV
+ *    request) over the discovery session and take the missing values from
+ *    the SRV response
  * 4. Create socket and return to caller
  *
  * The legacy flow ({@link #sendSrvRequest}: follow-up first, NDP after the SRV
@@ -62,12 +65,14 @@ public class Transport {
     private DiscoverySession currentSession;
     private PeerHandle currentPeerHandle;
     private int peerPort;
+    // IANA transport protocol advertised by the peer (NDP or SRV follow-up)
+    private volatile int peerProtocol = NanUtilities.TRANSPORT_PROTO_UNKNOWN;
     private TransportCallback currentCallback;
 
     // Secure datapath
     private String pskPassphrase = null;
     private volatile boolean ndpRequested = false;
-    // NDP is up but carried no port; waiting for the follow-up SRV response
+    // NDP is up but lacked the port or protocol; waiting for the follow-up SRV response
     private volatile boolean awaitingSrvAfterNdp = false;
     // The post-NDP SRV fallback has been started for this NDP; do not start it
     // again from a later onCapabilitiesChanged()
@@ -80,7 +85,7 @@ public class Transport {
             return;
         }
         Log.e(TAG, "No SRV response within " + SRV_RESPONSE_TIMEOUT_MS + " ms of the last follow-up");
-        failSrvFallback("Peer sent no port (NDP or SRV follow-up)");
+        endSrvFallbackWithoutResponse("Peer sent no port (NDP or SRV follow-up)");
     };
     private int ndpDelayMs = 3000; // Responder-readiness delay
     private boolean persistentSocketEnabled = true;
@@ -147,11 +152,14 @@ public class Transport {
     /**
      * Connect to a peer over NAN Data Path without a follow-up exchange first.
      *
-     * The NDP is requested straight away. The peer's port is read from the NDP
-     * exchange ({@link WifiAwareNetworkInfo#getPort()}). If the NDP carried no
-     * port, an empty-GSP follow-up is sent once the datapath is up and the port
-     * is taken from the SRV response; the caller must keep forwarding discovery
-     * messages to {@link #onMessageReceived(byte[])} for that fallback.
+     * The NDP is requested straight away. The peer's port and transport
+     * protocol are read from the NDP exchange
+     * ({@link WifiAwareNetworkInfo#getPort()} and
+     * {@link WifiAwareNetworkInfo#getTransportProtocol()}). If the NDP lacked
+     * either one, an empty-GSP follow-up is sent once the datapath is up and
+     * the missing values are taken from the SRV response; the caller must keep
+     * forwarding discovery messages to {@link #onMessageReceived(byte[])} for
+     * that fallback.
      *
      * @param discoverySession The active discovery session
      * @param peerHandle PeerHandle of the peer to connect to
@@ -163,6 +171,7 @@ public class Transport {
         this.currentPeerHandle = peerHandle;
         this.currentCallback = callback;
         this.peerPort = 0;
+        this.peerProtocol = NanUtilities.TRANSPORT_PROTO_UNKNOWN;
         this.awaitingSrvAfterNdp = false;
         this.srvFallbackTried = false;
 
@@ -217,29 +226,52 @@ public class Transport {
         if (srvData == null) {
             Log.e(TAG, "### onSrvResponseReceived: SRV response data is null - bailing");
             if (awaitingSrvAfterNdp) {
-                failSrvFallback("Invalid SRV response");
+                endSrvFallbackWithoutResponse("Invalid SRV response");
             } else if (currentCallback != null) {
                 currentCallback.onError("Invalid SRV response");
             }
             return;
         }
 
-        // NDP already up without a port: this response completes the connection
+        // NDP already up but lacked the port or protocol: this response fills
+        // in whatever the NDP did not carry and completes the connection
         if (awaitingSrvAfterNdp) {
-            if (srvData.port <= 0 || srvData.port > 65535) {
-                Log.e(TAG, "### onSrvResponseReceived: SRV response after NDP has no valid port");
-                failSrvFallback("Peer sent no port (NDP or SRV follow-up)");
-                return;
+            boolean srvPortValid = srvData.port > 0 && srvData.port <= 65535;
+            boolean srvProtoValid = NanUtilities.isKnownTransportProtocol(srvData.protocol);
+            if (peerPort <= 0) {
+                if (!srvPortValid) {
+                    Log.e(TAG, "### onSrvResponseReceived: SRV response after NDP has no valid port");
+                    failSrvFallback("Peer sent no port (NDP or SRV follow-up)");
+                    return;
+                }
+                peerPort = srvData.port;
+                Log.d(TAG, "### onSrvResponseReceived: port " + peerPort + " from SRV follow-up (NDP carried none)");
+            } else if (srvPortValid && srvData.port != peerPort) {
+                Log.w(TAG, "### onSrvResponseReceived: SRV port " + srvData.port
+                        + " differs from NDP port " + peerPort + ", keeping the NDP port");
+            }
+            if (!NanUtilities.isKnownTransportProtocol(peerProtocol)) {
+                if (srvProtoValid) {
+                    peerProtocol = srvData.protocol;
+                    Log.d(TAG, "### onSrvResponseReceived: protocol " + peerProtocol + " from SRV follow-up (NDP carried none)");
+                } else {
+                    Log.w(TAG, "### onSrvResponseReceived: no transport protocol in NDP or SRV follow-up (SRV value: "
+                            + srvData.protocol + ")");
+                }
+            } else if (srvProtoValid && srvData.protocol != peerProtocol) {
+                Log.w(TAG, "### onSrvResponseReceived: SRV protocol " + srvData.protocol
+                        + " differs from NDP protocol " + peerProtocol + ", keeping the NDP protocol");
             }
             awaitingSrvAfterNdp = false;
             mainHandler.removeCallbacks(srvResponseTimeout);
-            peerPort = srvData.port;
-            Log.d(TAG, "### onSrvResponseReceived: port " + peerPort + " from SRV follow-up (NDP carried none)");
             finishConnect();
             return;
         }
 
-        // Extract port from SRV response
+        // Extract port and protocol from SRV response
+        if (NanUtilities.isKnownTransportProtocol(srvData.protocol)) {
+            peerProtocol = srvData.protocol;
+        }
         peerPort = srvData.port;
         if (peerPort <= 0 || peerPort > 65535) {
             peerPort = 80; // Default to HTTP port
@@ -277,7 +309,7 @@ public class Transport {
     }
 
     /**
-     * NDP is up but carried no port: ask the peer for its SRV record over the
+     * NDP is up but lacked the port or protocol: ask the peer for its SRV record over the
      * discovery session. The response arrives via onMessageReceived(). The
      * follow-up is resent only if Android reports the send as failed, up to
      * SRV_FOLLOWUP_MAX_RETRIES times; a delivered follow-up is not resent.
@@ -285,7 +317,7 @@ public class Transport {
     private void requestSrvAfterNdp() {
         srvFallbackTried = true;
         if (currentSession == null || currentPeerHandle == null) {
-            failSrvFallback("No port from NDP and no session for SRV follow-up");
+            endSrvFallbackWithoutResponse("No port from NDP and no session for SRV follow-up");
             return;
         }
         awaitingSrvAfterNdp = true;
@@ -293,7 +325,8 @@ public class Transport {
         // follow-up state there too.
         mainHandler.post(() -> {
             srvFollowupAttempt = 0;
-            Log.d(TAG, "NDP carried no port, requesting SRV via follow-up");
+            Log.d(TAG, "NDP lacked port or protocol (port=" + peerPort + ", protocol="
+                    + peerProtocol + "), requesting SRV via follow-up");
             sendSrvFollowup();
         });
     }
@@ -349,7 +382,24 @@ public class Transport {
             return;
         }
         Log.e(TAG, "SRV follow-up send failed after " + SRV_FOLLOWUP_MAX_RETRIES + " retries");
-        failSrvFallback("SRV follow-up could not be delivered");
+        endSrvFallbackWithoutResponse("SRV follow-up could not be delivered");
+    }
+
+    /**
+     * The SRV fallback ended without a usable SRV response. If the NDP already
+     * supplied the port, only the protocol is missing: connect anyway and
+     * report the protocol as unknown. Without a port the connection fails.
+     */
+    private void endSrvFallbackWithoutResponse(String error) {
+        if (peerPort <= 0) {
+            failSrvFallback(error);
+            return;
+        }
+        Log.w(TAG, "SRV fallback gave no protocol (" + error + "); connecting on NDP port "
+                + peerPort + " with unknown transport protocol");
+        awaitingSrvAfterNdp = false;
+        mainHandler.removeCallbacks(srvResponseTimeout);
+        finishConnect();
     }
 
     /**
@@ -531,9 +581,16 @@ public class Transport {
                         peerPort = ndpPort;
                         Log.d(TAG, "Using port " + peerPort + " from NDP");
                     }
+                    if (NanUtilities.isKnownTransportProtocol(ndpProto)) {
+                        peerProtocol = ndpProto;
+                        Log.d(TAG, "Using transport protocol " + peerProtocol + " from NDP");
+                    }
 
                     if (peerIpv6 != null && nanNetwork != null) {
-                        if (peerPort <= 0) {
+                        // Both must come from the peer; if the NDP lacked
+                        // either one, get it from the SRV follow-up.
+                        if (peerPort <= 0
+                                || !NanUtilities.isKnownTransportProtocol(peerProtocol)) {
                             requestSrvAfterNdp();
                         } else {
                             finishConnect();
@@ -770,6 +827,16 @@ public class Transport {
      */
     public int getPeerPort() {
         return peerPort;
+    }
+
+    /**
+     * Get the IANA transport protocol the peer advertised in the NDP or SRV
+     * response ({@link NanUtilities#TRANSPORT_PROTO_TCP} or
+     * {@link NanUtilities#TRANSPORT_PROTO_UDP}), or
+     * {@link NanUtilities#TRANSPORT_PROTO_UNKNOWN} if it advertised none.
+     */
+    public int getPeerProtocol() {
+        return peerProtocol;
     }
 
     /**

@@ -382,6 +382,13 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
     }
 
     @Override
+    public void onProtocolWarning(String warning) {
+        if (binding == null) return;
+        appendLog("Warning: " + warning);
+        Toast.makeText(requireContext(), warning, Toast.LENGTH_LONG).show();
+    }
+
+    @Override
     public void onConnectionFailed(String error) {
         if (binding == null) return;
         binding.discoveryProgress.setVisibility(View.GONE);
