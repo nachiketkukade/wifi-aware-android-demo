@@ -14,6 +14,7 @@ import androidx.annotation.RequiresApi;
 
 import com.example.esp_wifi_demo.WifiAwareUdpClient;
 import com.example.esp_wifi_demo.library.nan.NanServiceInfo;
+import com.example.esp_wifi_demo.library.nan.NanUtilities;
 
 import java.net.Inet6Address;
 import java.util.ArrayList;
@@ -42,7 +43,11 @@ public class WifiAwareController {
     private final List<WifiAwareStateListener> listeners = new CopyOnWriteArrayList<>();
 
     private String currentPassphrase;
-    private String currentProtocol = WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_PROTOCOL;
+    // Protocol the user selected; used for the discovery service name and to
+    // validate what the peer advertises
+    private String selectedProtocol = WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_PROTOCOL;
+    // Protocol actually used on the datapath; taken from the peer once connected
+    private volatile String currentProtocol = WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_PROTOCOL;
 
     public interface WifiAwareStateListener {
         void onDiscoveryStarted();
@@ -58,6 +63,9 @@ public class WifiAwareController {
         void onUdpMessageReceived(String message);
         void onMessageSent(String status);
         void onMessageSendFailed(String error);
+
+        /** The peer's advertised protocol is missing or differs from the selected one. */
+        default void onProtocolWarning(String warning) { }
     }
 
     private WifiAwareController(Context context) {
@@ -99,7 +107,10 @@ public class WifiAwareController {
 
     public void startDiscovery(String passphrase, String serviceType, String protocol) {
         this.currentPassphrase = passphrase;
-        this.currentProtocol = protocol;
+        this.selectedProtocol = (protocol == null || protocol.trim().isEmpty())
+                ? WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_PROTOCOL
+                : protocol.trim().toUpperCase(java.util.Locale.US);
+        this.currentProtocol = this.selectedProtocol;
         discoveredPeers.clear();
         seenPeerHandles.clear();
 
@@ -196,7 +207,9 @@ public class WifiAwareController {
     public void connectToPeer(NanServiceInfo service) {
         notifyConnecting(service.getServiceName());
 
-        udpConnect = new WifiAwareUdpClient.UdpConnect(context);
+        final WifiAwareUdpClient.UdpConnect connect = new WifiAwareUdpClient.UdpConnect(context);
+        udpConnect = connect;
+        currentProtocol = selectedProtocol;
 
         if (currentPassphrase != null) {
             udpConnect.getTransport().setPskPassphrase(currentPassphrase);
@@ -207,7 +220,12 @@ public class WifiAwareController {
 
             @Override
             public void onConnected(Inet6Address peerIpv6, int peerPort) {
+                String warning = applyPeerProtocol(connect.getTransport().getPeerProtocol());
                 notifyConnected(service.getServiceName(), peerIpv6, peerPort);
+                if (warning != null) {
+                    Log.w(TAG, warning);
+                    notifyProtocolWarning(warning);
+                }
             }
 
             @Override
@@ -225,6 +243,27 @@ public class WifiAwareController {
                 notifyDisconnected();
             }
         });
+    }
+
+    /**
+     * Use the transport protocol the peer advertised (NDP or SRV follow-up)
+     * and check it against the user's selection.
+     *
+     * @return a warning to show the user, or null if the two agree
+     */
+    private String applyPeerProtocol(int peerProtocol) {
+        String peerName = NanUtilities.transportProtocolName(peerProtocol);
+        if (peerName == null) {
+            currentProtocol = selectedProtocol;
+            return "Peer did not advertise a transport protocol; using selected "
+                    + selectedProtocol;
+        }
+        currentProtocol = peerName;
+        if (!peerName.equalsIgnoreCase(selectedProtocol)) {
+            return "Peer advertises " + peerName + " but " + selectedProtocol
+                    + " was selected; using " + peerName;
+        }
+        return null;
     }
 
     public void runIperf(WifiAwareUdpClient.UdpConnect.IperfListener listener) {
@@ -352,6 +391,12 @@ public class WifiAwareController {
     private void notifyDisconnected() {
         mainHandler.post(() -> {
             for (WifiAwareStateListener listener : listeners) listener.onDisconnected();
+        });
+    }
+
+    private void notifyProtocolWarning(String warning) {
+        mainHandler.post(() -> {
+            for (WifiAwareStateListener listener : listeners) listener.onProtocolWarning(warning);
         });
     }
 
