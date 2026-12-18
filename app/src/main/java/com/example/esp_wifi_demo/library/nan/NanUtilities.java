@@ -1,11 +1,13 @@
 package com.example.esp_wifi_demo.library.nan;
 
 import android.net.wifi.aware.Characteristics;
+import android.net.wifi.aware.PublishConfig;
 import android.net.wifi.aware.WifiAwareManager;
 import android.os.Build;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -37,12 +39,19 @@ public class NanUtilities {
     private int numberOfSupportedDataPaths;
     private int numberOfSupportedPublishSessions;
     private int numberOfSupportedSubscribeSessions;
+    private boolean isSetChannelOnDataPathSupported;
 
     // API 34+ characteristics
     private int supportedPairingCipherSuites;
     private boolean isAwarePairingSupported;
     private boolean isInstantCommunicationModeSupported;
     private boolean isSuspensionSupported;
+
+    // Version 37.2+ characteristics / config (queried via reflection when compileSdk < 37.2)
+    private boolean hasOffloadBootstrappingApi;
+    private int supportedOffloadBootstrappingMethods;
+    private boolean hasFrameworkOffloadedPairingApi;
+    private boolean isFrameworkOffloadedPairingEnabled;
 
     /**
      * Constructor - initializes all capability flags to default values
@@ -57,10 +66,15 @@ public class NanUtilities {
         numberOfSupportedDataPaths = 0;
         numberOfSupportedPublishSessions = 0;
         numberOfSupportedSubscribeSessions = 0;
+        isSetChannelOnDataPathSupported = false;
         supportedPairingCipherSuites = 0;
         isAwarePairingSupported = false;
         isInstantCommunicationModeSupported = false;
         isSuspensionSupported = false;
+        hasOffloadBootstrappingApi = false;
+        supportedOffloadBootstrappingMethods = 0;
+        hasFrameworkOffloadedPairingApi = false;
+        isFrameworkOffloadedPairingEnabled = false;
     }
 
     /**
@@ -90,6 +104,12 @@ public class NanUtilities {
                 numberOfSupportedDataPaths = characteristics.getNumberOfSupportedDataPaths();
                 numberOfSupportedPublishSessions = characteristics.getNumberOfSupportedPublishSessions();
                 numberOfSupportedSubscribeSessions = characteristics.getNumberOfSupportedSubscribeSessions();
+                try {
+                    isSetChannelOnDataPathSupported = wifiAwareManager.isSetChannelOnDataPathSupported();
+                } catch (SecurityException e) {
+                    Log.w(TAG, "Missing permission for isSetChannelOnDataPathSupported", e);
+                    isSetChannelOnDataPathSupported = false;
+                }
                 Log.d(TAG, "API 33+ characteristics retrieved - Cipher Suites: " + supportedCipherSuites);
             }
 
@@ -100,6 +120,30 @@ public class NanUtilities {
                 isInstantCommunicationModeSupported = characteristics.isInstantCommunicationModeSupported();
                 isSuspensionSupported = characteristics.isSuspensionSupported();
                 Log.d(TAG, "API 34+ characteristics retrieved - Pairing supported: " + isAwarePairingSupported);
+            }
+
+            // Version 37.2+ APIs (via reflection to remain compatible with compileSdk 34)
+            try {
+                Method m = Characteristics.class.getMethod("getSupportedOffloadBootstrappingMethods");
+                Object res = m.invoke(characteristics);
+                supportedOffloadBootstrappingMethods = res instanceof Integer ? (Integer) res : 0;
+                hasOffloadBootstrappingApi = true;
+            } catch (Exception e) {
+                hasOffloadBootstrappingApi = false;
+                supportedOffloadBootstrappingMethods = 0;
+            }
+
+            try {
+                Method m = PublishConfig.class.getMethod("isFrameworkOffloadedPairingEnabled");
+                PublishConfig defaultPublishConfig = new PublishConfig.Builder()
+                        .setServiceName("esp_cap_check")
+                        .build();
+                Object res = m.invoke(defaultPublishConfig);
+                isFrameworkOffloadedPairingEnabled = res instanceof Boolean && (Boolean) res;
+                hasFrameworkOffloadedPairingApi = true;
+            } catch (Exception e) {
+                hasFrameworkOffloadedPairingApi = false;
+                isFrameworkOffloadedPairingEnabled = false;
             }
 
             return true;
@@ -134,7 +178,8 @@ public class NanUtilities {
                 sb.append("• Supported Data Interfaces: ").append(numberOfSupportedDataInterfaces).append("\n");
                 sb.append("• Supported Data Paths: ").append(numberOfSupportedDataPaths).append("\n");
                 sb.append("• Supported Publish Sessions: ").append(numberOfSupportedPublishSessions).append("\n");
-                sb.append("• Supported Subscribe Sessions: ").append(numberOfSupportedSubscribeSessions).append("\n\n");
+                sb.append("• Supported Subscribe Sessions: ").append(numberOfSupportedSubscribeSessions).append("\n");
+                sb.append(isSetChannelOnDataPathSupported ? "✓ " : "✗ ").append("Set Channel on Data Path\n\n");
             }
 
             // Feature support checklist (API 34+)
@@ -154,6 +199,20 @@ public class NanUtilities {
                 sb.append("✗ Aware Pairing\n");
                 sb.append("✗ Instant Communication Mode\n");
                 sb.append("✗ Suspension\n");
+            }
+
+            // Version 37.2+ feature support
+            if (hasOffloadBootstrappingApi) {
+                sb.append("• Offload Bootstrapping Methods: ")
+                        .append(supportedOffloadBootstrappingMethods == 0 ? "None" : "0x" + Integer.toHexString(supportedOffloadBootstrappingMethods))
+                        .append("\n");
+            } else {
+                sb.append("✗ Offload Bootstrapping Methods (requires 37.2+)\n");
+            }
+            if (hasFrameworkOffloadedPairingApi) {
+                sb.append(isFrameworkOffloadedPairingEnabled ? "✓ " : "✗ ").append("Framework Offloaded Pairing\n");
+            } else {
+                sb.append("✗ Framework Offloaded Pairing (requires 37.2+)\n");
             }
         } else {
             sb.append("⚠ WiFi Aware characteristics not available\n\n");
