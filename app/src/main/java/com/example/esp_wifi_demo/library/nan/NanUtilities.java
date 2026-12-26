@@ -232,7 +232,7 @@ public class NanUtilities {
     static final int GSP_SUBATTR_VENDOR_SPECIFIC = 0xDD;
 
     // SSI Header size (OUI + Protocol)
-    static final int SSI_HEADER_SIZE = 4;
+    public static final int SSI_HEADER_SIZE = 4;
 
     /**
      * Parsed GSP attribute data
@@ -354,7 +354,7 @@ public class NanUtilities {
      * @param txtInfo Optional TXT info bytes
      * @return Complete SSI with header and TLV attributes
      */
-    static byte[] createPtrRecordSsi(String serviceName, String instanceName, byte[] txtInfo) {
+    public static byte[] createPtrRecordSsi(String serviceName, String instanceName, byte[] txtInfo) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
         try {
@@ -394,7 +394,7 @@ public class NanUtilities {
      * @param port Port number
      * @return Complete SSI with header and TLV attributes
      */
-    static byte[] createSrvRecordSsi(String hostname, int port) {
+    public static byte[] createSrvRecordSsi(String hostname, int port) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
         try {
@@ -426,7 +426,7 @@ public class NanUtilities {
      * @param ssi SSI bytes
      * @return true if valid WFA GSP header
      */
-    static boolean isValidGspSsi(byte[] ssi) {
+    public static boolean isValidGspSsi(byte[] ssi) {
         if (ssi == null || ssi.length < SSI_HEADER_SIZE) {
             return false;
         }

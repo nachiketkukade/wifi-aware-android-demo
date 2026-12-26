@@ -14,6 +14,7 @@ import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
 
 import com.example.esp_wifi_demo.WifiAwareUdpClient;
+import com.example.esp_wifi_demo.WifiAwareUdpServer;
 import com.example.esp_wifi_demo.core.WifiAwareController;
 import com.example.esp_wifi_demo.library.nan.NanServiceInfo;
 
@@ -30,6 +31,8 @@ public class AdbAutomationService extends Service {
     public static final String ACTION_SEND_MESSAGE = "com.example.esp_wifi_demo.SEND_MESSAGE";
     public static final String ACTION_SEND_TCP = "com.example.esp_wifi_demo.SEND_TCP";
     public static final String ACTION_RUN_IPERF = "com.example.esp_wifi_demo.RUN_IPERF";
+    public static final String ACTION_START_SERVER = "com.example.esp_wifi_demo.START_SERVER";
+    public static final String ACTION_STOP_SERVER = "com.example.esp_wifi_demo.STOP_SERVER";
 
     private WifiAwareController controller;
 
@@ -46,11 +49,15 @@ public class AdbAutomationService extends Service {
                     String passphrase = intent.getStringExtra("passphrase");
                     String serviceType = intent.getStringExtra("service_type");
                     String protocol = intent.getStringExtra("protocol");
+                    /* Absent: default subtype. Empty string: no subtype. */
+                    String subtype = intent.hasExtra("subtype") ? intent.getStringExtra("subtype")
+                            : WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_SUBTYPE;
                     Log.i(TAG, "ADB Command: START_DISCOVERY. Passphrase=" +
                             (passphrase != null ? "***" : "none") + ", ServiceType=" +
-                            (serviceType != null ? serviceType : "ESP-Demo") + ", Protocol=" +
+                            (serviceType != null ? serviceType : "ESP-Demo") + ", Subtype=" +
+                            (subtype != null && !subtype.isEmpty() ? subtype : "none") + ", Protocol=" +
                             (protocol != null ? protocol : "UDP"));
-                    controller.startDiscovery(passphrase, serviceType, protocol);
+                    controller.startDiscovery(passphrase, serviceType, subtype, protocol);
                     break;
 
                 case ACTION_CONNECT_PEER:
@@ -76,6 +83,31 @@ public class AdbAutomationService extends Service {
                         Log.i(TAG, " - Peer: " + peer.getServiceName() + " (Handle: " +
                                 (peer.getPeerHandle() != null ? peer.getPeerHandle().toString() : "null") + ")");
                     }
+                    break;
+
+                case ACTION_START_SERVER: {
+                    String pass = intent.getStringExtra("passphrase");
+                    String type = intent.getStringExtra("service_type");
+                    String sub = intent.hasExtra("subtype") ? intent.getStringExtra("subtype")
+                            : WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_SUBTYPE;
+                    String instance = intent.getStringExtra("instance_name");
+                    int port = intent.getIntExtra("port", WifiAwareUdpServer.DEFAULT_PORT);
+                    if (type == null || type.isEmpty()) {
+                        type = WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_SERVICE_TYPE;
+                    }
+                    if (instance == null || instance.isEmpty()) {
+                        instance = WifiAwareUdpServer.DEFAULT_INSTANCE_NAME;
+                    }
+                    Log.i(TAG, "ADB Command: START_SERVER. Passphrase=" + (pass != null ? "***" : "none")
+                            + ", Service=" + WifiAwareUdpServer.nanServiceName(type, sub, "UDP")
+                            + ", Instance=" + instance + ", Port=" + port);
+                    controller.startServer(pass, type, sub, "UDP", instance, port);
+                    break;
+                }
+
+                case ACTION_STOP_SERVER:
+                    Log.i(TAG, "ADB Command: STOP_SERVER");
+                    controller.stopServer();
                     break;
 
                 case ACTION_SEND_MESSAGE:
@@ -130,6 +162,8 @@ public class AdbAutomationService extends Service {
         filter.addAction(ACTION_SEND_MESSAGE);
         filter.addAction(ACTION_SEND_TCP);
         filter.addAction(ACTION_RUN_IPERF);
+        filter.addAction(ACTION_START_SERVER);
+        filter.addAction(ACTION_STOP_SERVER);
 
         ContextCompat.registerReceiver(this, adbReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
     }

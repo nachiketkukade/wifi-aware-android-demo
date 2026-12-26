@@ -121,6 +121,7 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
 
         binding.btnUdpServer.setOnClickListener(v -> {
             String serviceType = binding.serviceTypeInput.getText().toString().trim();
+            String subtype = binding.serviceSubtypeInput.getText().toString().trim();
             String protocol = (String) binding.protocolSpinner.getSelectedItem();
             if (serviceType.isEmpty()) {
                 Toast.makeText(requireContext(), "Service type is required", Toast.LENGTH_SHORT).show();
@@ -129,14 +130,16 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
             if (binding.secureCheckbox.isChecked()) {
                 String pass = binding.passphraseInput.getText().toString().trim();
                 if (pass.length() >= 8) {
-                    startDiscoveryUI(pass, serviceType, protocol);
+                    startDiscoveryUI(pass, serviceType, subtype, protocol);
                 } else {
                     Toast.makeText(requireContext(), "Passphrase must be 8+ characters", Toast.LENGTH_SHORT).show();
                 }
             } else {
-                startDiscoveryUI(null, serviceType, protocol);
+                startDiscoveryUI(null, serviceType, subtype, protocol);
             }
         });
+
+        binding.btnStartServer.setOnClickListener(v -> runWithPermissions(this::startServerUI));
 
         binding.btnBack.setOnClickListener(v -> showMainContent());
 
@@ -300,9 +303,10 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
 
 
 
-    private void startDiscoveryUI(String passphrase, String serviceType, String protocol) {
+    private void startDiscoveryUI(String passphrase, String serviceType, String subtype,
+                                  String protocol) {
         if (!WifiAwarePermissions.hasAll(requireContext())) {
-            runWithPermissions(() -> startDiscoveryUI(passphrase, serviceType, protocol));
+            runWithPermissions(() -> startDiscoveryUI(passphrase, serviceType, subtype, protocol));
             return;
         }
         binding.mainContent.setVisibility(View.GONE);
@@ -315,7 +319,51 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
 
         peersAdapter.updateServices(controller.getDiscoveredPeers());
 
-        controller.startDiscovery(passphrase, serviceType, protocol);
+        controller.startDiscovery(passphrase, serviceType, subtype, protocol);
+    }
+
+    private void startServerUI() {
+        String serviceType = binding.serviceTypeInput.getText().toString().trim();
+        String subtype = binding.serviceSubtypeInput.getText().toString().trim();
+        String protocol = (String) binding.protocolSpinner.getSelectedItem();
+        String instance = binding.instanceNameInput.getText().toString().trim();
+        int port;
+        try {
+            port = Integer.parseInt(binding.portInput.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            port = -1;
+        }
+        String error = null;
+        if (serviceType.isEmpty()) {
+            error = "Service type is required";
+        } else if (!"UDP".equals(protocol)) {
+            error = "The server supports UDP only";
+        } else if (instance.isEmpty()) {
+            error = "Instance name is required";
+        } else if (port < 1 || port > 65535) {
+            error = "Port must be 1-65535";
+        }
+        String pass = null;
+        if (error == null && binding.secureCheckbox.isChecked()) {
+            pass = binding.passphraseInput.getText().toString().trim();
+            if (pass.length() < 8) {
+                error = "Passphrase must be 8+ characters";
+            }
+        }
+        if (error != null) {
+            Toast.makeText(requireContext(), error, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        binding.mainContent.setVisibility(View.GONE);
+        binding.discoveryPanel.setVisibility(View.GONE);
+        binding.espControlPanel.setVisibility(View.VISIBLE);
+        binding.espTitle.setText("UDP Server");
+        binding.btnSendUdp.setVisibility(View.GONE);
+        binding.btnSendTcp.setVisibility(View.GONE);
+        binding.btnRunIperf.setVisibility(View.GONE);
+        binding.udpLogs.setText("Logs:\nStarting " + instance + " on port " + port + "...");
+        controller.startServer(pass, serviceType, subtype, protocol, instance, port);
     }
 
     private void showMainContent() {
@@ -408,6 +456,34 @@ public class WifiAwareFragment extends Fragment implements WifiAwareController.W
     @Override
     public void onMessageSendFailed(String error) {
         appendLog("Send error: " + error);
+    }
+
+    @Override
+    public void onServerStarted(String nanServiceName) {
+        appendLog("Publishing " + nanServiceName);
+    }
+
+    @Override
+    public void onServerFailed(String reason) {
+        appendLog("Server error: " + reason);
+        if (isAdded()) {
+            Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onServerClientConnected(Inet6Address peerIpv6) {
+        appendLog("Client connected: " + peerIpv6.getHostAddress());
+    }
+
+    @Override
+    public void onServerClientDisconnected() {
+        appendLog("Client disconnected");
+    }
+
+    @Override
+    public void onServerStopped() {
+        appendLog("Server stopped");
     }
 
     // --- Adapter ---

@@ -32,6 +32,8 @@ public class WifiAwareUdpClient {
         private static final String TAG = "DiscoverUdpServer";
         public static final String DEFAULT_SERVICE_TYPE = "ESP-Demo";
         public static final String DEFAULT_PROTOCOL = "UDP";
+        /** DNS-SD subtype of the ESP Android mode service; "" for none. */
+        public static final String DEFAULT_SUBTYPE = "android";
         private final WifiAwareSession session;
         private NanManager nanManager;
         private NanManager.DiscoveryListener discoverListener;
@@ -47,13 +49,24 @@ public class WifiAwareUdpClient {
             this.session = session;
         }
 
-        public void discover(String serviceType, String protocol, int timeoutMs,
+        /**
+         * Subscribe to "_<subtype>._sub._<serviceType>._<protocol>", or to
+         * "_<serviceType>._<protocol>" when subtype is null or empty. The NAN
+         * Service ID is the hash of the full name, so the subtype must match
+         * the one the ESP advertises.
+         */
+        public void discover(String serviceType, String subtype, String protocol, int timeoutMs,
                              DiscoverCallback callback) {
             String normalizedServiceType = normalizeServicePart(serviceType, DEFAULT_SERVICE_TYPE);
             String normalizedProtocol = normalizeServicePart(protocol, DEFAULT_PROTOCOL)
                     .toLowerCase(java.util.Locale.US);
 
             String fullServiceType = normalizedServiceType + "." + normalizedProtocol;
+            String trimmedSubtype = subtype == null ? "" : subtype.trim();
+            if (!trimmedSubtype.isEmpty()) {
+                fullServiceType = normalizeServicePart(trimmedSubtype, "") + "._sub." + fullServiceType;
+            }
+            Log.d(TAG, "Subscribing to " + fullServiceType);
 
             nanManager = new NanManager(session);
 
