@@ -8,16 +8,21 @@
     tools:context=".ui.wifiaware.WifiAwareFragment">
 
     <!-- Main Content -->
-    <LinearLayout
+    <ScrollView
         android:id="@+id/main_content"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:orientation="vertical"
-        android:gravity="center"
+        android:fillViewport="true"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:gravity="center">
 
         <!-- Spacer to push button to center -->
         <View
@@ -212,6 +217,7 @@
             style="?attr/materialButtonOutlinedStyle" />
 
     </LinearLayout>
+    </ScrollView>
 
     <!-- Discovery Panel -->
     <LinearLayout
