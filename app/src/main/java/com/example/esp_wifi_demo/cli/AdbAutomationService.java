@@ -33,8 +33,11 @@ public class AdbAutomationService extends Service {
     public static final String ACTION_RUN_IPERF = "com.example.esp_wifi_demo.RUN_IPERF";
     public static final String ACTION_START_SERVER = "com.example.esp_wifi_demo.START_SERVER";
     public static final String ACTION_STOP_SERVER = "com.example.esp_wifi_demo.STOP_SERVER";
+    public static final String ACTION_START_PAIRING = "com.example.esp_wifi_demo.START_PAIRING";
+    public static final String ACTION_STOP_PAIRING = "com.example.esp_wifi_demo.STOP_PAIRING";
 
     private WifiAwareController controller;
+    private com.example.esp_wifi_demo.WifiAwarePairing pairing;
 
     private final BroadcastReceiver adbReceiver = new BroadcastReceiver() {
         @Override
@@ -110,6 +113,45 @@ public class AdbAutomationService extends Service {
                     controller.stopServer();
                     break;
 
+                case ACTION_START_PAIRING: {
+                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        Log.e(TAG, "START_PAIRING needs Android 14+");
+                        break;
+                    }
+                    String type = intent.getStringExtra("service_type");
+                    String sub = intent.hasExtra("subtype") ? intent.getStringExtra("subtype") : "";
+                    String pin = intent.getStringExtra("pin");
+                    String alias = intent.getStringExtra("alias");
+                    int keypad = android.net.wifi.aware.AwarePairingConfig.PAIRING_BOOTSTRAPPING_PIN_CODE_KEYPAD;
+                    int local = intent.getIntExtra("local_methods", keypad);
+                    int method = intent.getIntExtra("method", keypad);
+                    boolean reset = intent.getBooleanExtra("reset", false);
+                    boolean ndp = intent.getBooleanExtra("ndp", false);
+                    int udpPort = intent.getIntExtra("port", WifiAwareUdpServer.DEFAULT_PORT);
+                    if (type == null || type.isEmpty()) {
+                        type = WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_SERVICE_TYPE;
+                    }
+                    String name = WifiAwareUdpServer.nanServiceName(type, sub, "UDP");
+                    Log.i(TAG, "ADB Command: START_PAIRING. Service=" + name + ", Pin="
+                            + (pin != null ? "***" : "none"));
+                    if (pairing == null) {
+                        pairing = new com.example.esp_wifi_demo.WifiAwarePairing(context);
+                    }
+                    pairing.setVerificationEnabled(intent.getBooleanExtra("verify", true));
+                    pairing.setNdpAfterVerification(intent.getBooleanExtra("wait_verify", false));
+                    pairing.start(name, pin, alias != null ? alias : "ESP", local, method, reset, ndp, udpPort,
+                            intent.getStringExtra("ndp_security"), intent.getStringExtra("passphrase"));
+                    break;
+                }
+
+                case ACTION_STOP_PAIRING:
+                    Log.i(TAG, "ADB Command: STOP_PAIRING");
+                    if (pairing != null
+                            && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        pairing.stop();
+                    }
+                    break;
+
                 case ACTION_SEND_MESSAGE:
                     String message = intent.getStringExtra("message");
                     Log.i(TAG, "ADB Command: SEND_MESSAGE. Message=" + message);
@@ -164,6 +206,8 @@ public class AdbAutomationService extends Service {
         filter.addAction(ACTION_RUN_IPERF);
         filter.addAction(ACTION_START_SERVER);
         filter.addAction(ACTION_STOP_SERVER);
+        filter.addAction(ACTION_START_PAIRING);
+        filter.addAction(ACTION_STOP_PAIRING);
 
         ContextCompat.registerReceiver(this, adbReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
     }
