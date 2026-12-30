@@ -26,6 +26,8 @@ public class NanManager {
     private static final String TAG = "NanManager";
 
     public static final int PROTOCOL_NAN = 1;
+    /** Error code passed to the listeners when a permission is missing. */
+    public static final int ERROR_PERMISSION_DENIED = -2;
 
     private final WifiAwareSession wifiAwareSession;
     private final Handler handler;
@@ -96,6 +98,7 @@ public class NanManager {
         Map<PeerHandle, NanServiceInfo> discoveredServices = new HashMap<>();
         discoveredServicesMap.put(listener, discoveredServices);
 
+        try {
         wifiAwareSession.subscribe(config, new DiscoverySessionCallback() {
             @Override
             public void onSubscribeStarted(@NonNull SubscribeDiscoverySession session) {
@@ -159,6 +162,11 @@ public class NanManager {
                 listener.onDiscoveryStopped(serviceType);
             }
         }, null);
+        } catch (SecurityException e) {
+            Log.e(TAG, "Subscribe denied: " + e.getMessage());
+            discoveredServicesMap.remove(listener);
+            listener.onStartDiscoveryFailed(serviceType, ERROR_PERMISSION_DENIED);
+        }
     }
 
     /**
@@ -182,8 +190,21 @@ public class NanManager {
      * @param protocolType The protocol (e.g., PROTOCOL_NAN)
      * @param listener The registration listener
      */
-    @android.annotation.SuppressLint("MissingPermission")
     public void registerService(NanServiceInfo serviceInfo, int protocolType, RegistrationListener listener) {
+        registerService(serviceInfo, serviceInfo.getServiceType(), null, protocolType, listener);
+    }
+
+    /**
+     * Register a service under a NAN service name that differs from the DNS-SD
+     * service type, e.g. "_<subtype>._sub._<type>._<proto>". The NAN Service ID
+     * is the hash of nanServiceName; the PTR record in the SSI keeps the type.
+     *
+     * @param passphrase NDP passphrase to advertise as NCS-SK-128 (Android 13+),
+     *                   or null for an open datapath
+     */
+    @android.annotation.SuppressLint("MissingPermission")
+    public void registerService(NanServiceInfo serviceInfo, String nanServiceName, String passphrase,
+                                int protocolType, RegistrationListener listener) {
         if (wifiAwareSession == null) {
             listener.onRegistrationFailed(serviceInfo, -1);
             return;
@@ -200,21 +221,43 @@ public class NanManager {
         );
 
         PublishConfig.Builder builder = new PublishConfig.Builder()
-                .setServiceName(serviceInfo.getServiceType())
+                .setServiceName(nanServiceName)
                 .setPublishType(PublishConfig.PUBLISH_TYPE_UNSOLICITED);
 
         if (ssi != null) {
             builder.setServiceSpecificInfo(ssi);
         }
 
-        PublishConfig config = builder.build();
+        /* Advertise the cipher suite in the publish (CSIA); subscribers that
+         * want a secured NDP may ignore publishers without it. */
+        if (passphrase != null && !passphrase.isEmpty()
+                && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            builder.setDataPathSecurityConfig(
+                    new android.net.wifi.aware.WifiAwareDataPathSecurityConfig.Builder(
+                            android.net.wifi.aware.Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_SK_128)
+                            .setPskPassphrase(passphrase)
+                            .build());
+        }
 
+        PublishConfig config = builder.build();
+        Log.i(TAG, "Publish: name=" + nanServiceName + " ssiLen=" + (ssi == null ? 0 : ssi.length)
+                + " secured=" + (passphrase != null && !passphrase.isEmpty()) + " config=" + config);
+
+        try {
         wifiAwareSession.publish(config, new DiscoverySessionCallback() {
             @Override
             public void onPublishStarted(@NonNull PublishDiscoverySession session) {
                 super.onPublishStarted(session);
+                Log.i(TAG, "Publish started: " + nanServiceName);
                 activeRegistrations.put(listener, session);
                 listener.onServiceRegistered(serviceInfo);
+            }
+
+            @Override
+            public void onSessionConfigFailed() {
+                super.onSessionConfigFailed();
+                Log.e(TAG, "Publish config failed: " + nanServiceName);
+                listener.onRegistrationFailed(serviceInfo, -1);
             }
 
             @Override
@@ -222,22 +265,41 @@ public class NanManager {
                                             byte[] serviceSpecificInfo,
                                             List<byte[]> matchFilter) {
                 super.onServiceDiscovered(peerHandle, serviceSpecificInfo, matchFilter);
+                Log.i(TAG, "Publish: subscriber matched, peer=" + peerHandle.hashCode()
+                        + " ssiLen=" + (serviceSpecificInfo == null ? 0 : serviceSpecificInfo.length));
                 listener.onServiceDiscoveredByPeer(peerHandle, serviceSpecificInfo);
             }
 
             @Override
             public void onMessageReceived(@NonNull PeerHandle peerHandle, byte[] message) {
                 super.onMessageReceived(peerHandle, message);
+                Log.i(TAG, "Publish: follow-up from peer=" + peerHandle.hashCode()
+                        + " len=" + (message == null ? 0 : message.length));
                 listener.onMessageReceived(peerHandle, message);
+            }
+
+            @Override
+            public void onMessageSendSucceeded(int messageId) {
+                Log.i(TAG, "Publish: follow-up " + messageId + " sent");
+            }
+
+            @Override
+            public void onMessageSendFailed(int messageId) {
+                Log.w(TAG, "Publish: follow-up " + messageId + " send failed");
             }
 
             @Override
             public void onSessionTerminated() {
                 super.onSessionTerminated();
+                Log.w(TAG, "Publish session terminated: " + nanServiceName);
                 activeRegistrations.remove(listener);
                 listener.onServiceUnregistered(serviceInfo);
             }
         }, null);
+        } catch (SecurityException e) {
+            Log.e(TAG, "Publish denied: " + e.getMessage());
+            listener.onRegistrationFailed(serviceInfo, ERROR_PERMISSION_DENIED);
+        }
     }
 
     /**

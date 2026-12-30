@@ -14,17 +14,17 @@ import java.util.List;
  * Runtime permissions Wi-Fi Aware needs on this Android version.
  *
  * API 29-32: ACCESS_FINE_LOCATION (requested with ACCESS_COARSE_LOCATION).
- * API 33+:   NEARBY_WIFI_DEVICES, plus ACCESS_FINE_LOCATION because the
- *            manifest does not declare NEARBY_WIFI_DEVICES as neverForLocation.
+ * API 33+:   NEARBY_WIFI_DEVICES only: the manifest declares it neverForLocation.
  */
 public final class WifiAwarePermissions {
     private WifiAwarePermissions() { }
 
     public static String[] required() {
         List<String> perms = new ArrayList<>();
-        perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.NEARBY_WIFI_DEVICES);
+        } else {
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
         return perms.toArray(new String[0]);
     }

@@ -13,6 +13,7 @@ import android.util.Log;
 import androidx.annotation.RequiresApi;
 
 import com.example.esp_wifi_demo.WifiAwareUdpClient;
+import com.example.esp_wifi_demo.WifiAwareUdpServer;
 import com.example.esp_wifi_demo.library.nan.NanServiceInfo;
 
 import java.net.Inet6Address;
@@ -35,6 +36,7 @@ public class WifiAwareController {
     private WifiAwareSession wifiAwareSession;
     private WifiAwareUdpClient.DiscoverUdpServer discoverUdpServer;
     private WifiAwareUdpClient.UdpConnect udpConnect;
+    private WifiAwareUdpServer udpServer;
 
     private final List<NanServiceInfo> discoveredPeers = new ArrayList<>();
     private final Set<android.net.wifi.aware.PeerHandle> seenPeerHandles = new HashSet<>();
@@ -58,6 +60,12 @@ public class WifiAwareController {
         void onUdpMessageReceived(String message);
         void onMessageSent(String status);
         void onMessageSendFailed(String error);
+
+        default void onServerStarted(String nanServiceName) { }
+        default void onServerFailed(String reason) { }
+        default void onServerClientConnected(Inet6Address peerIpv6) { }
+        default void onServerClientDisconnected() { }
+        default void onServerStopped() { }
     }
 
     private WifiAwareController(Context context) {
@@ -98,6 +106,12 @@ public class WifiAwareController {
     }
 
     public void startDiscovery(String passphrase, String serviceType, String protocol) {
+        startDiscovery(passphrase, serviceType,
+                WifiAwareUdpClient.DiscoverUdpServer.DEFAULT_SUBTYPE, protocol);
+    }
+
+    public void startDiscovery(String passphrase, String serviceType, String subtype,
+                               String protocol) {
         this.currentPassphrase = passphrase;
         this.currentProtocol = protocol;
         discoveredPeers.clear();
@@ -125,7 +139,7 @@ public class WifiAwareController {
                     wifiAwareSession = session;
                     Log.d(TAG, "WiFi Aware attached");
 
-                    mainHandler.post(() -> startUdpServiceDiscovery(serviceType, protocol));
+                    mainHandler.post(() -> startUdpServiceDiscovery(serviceType, subtype, protocol));
                 }
 
                 @Override
@@ -139,10 +153,10 @@ public class WifiAwareController {
         }
     }
 
-    private void startUdpServiceDiscovery(String serviceType, String protocol) {
+    private void startUdpServiceDiscovery(String serviceType, String subtype, String protocol) {
         discoverUdpServer = new WifiAwareUdpClient.DiscoverUdpServer(wifiAwareSession);
 
-        discoverUdpServer.discover(serviceType, protocol, 120000,
+        discoverUdpServer.discover(serviceType, subtype, protocol, 120000,
                 new WifiAwareUdpClient.DiscoverUdpServer.DiscoverCallback() {
             @Override
             public void onDiscoverStarted() {
@@ -194,15 +208,23 @@ public class WifiAwareController {
     }
 
     public void connectToPeer(NanServiceInfo service) {
-        notifyConnecting(service.getServiceName());
-
-        udpConnect = new WifiAwareUdpClient.UdpConnect(context);
-
-        if (currentPassphrase != null) {
-            udpConnect.getTransport().setPskPassphrase(currentPassphrase);
+        if (udpConnect != null) {
+            // A second connect would replace udpConnect while the first one still owns
+            // the NDP and the UDP socket, so sends would fail with "socket not ready".
+            Log.w(TAG, "connectToPeer: already connecting or connected, ignored");
+            return;
         }
 
-        udpConnect.connect(discoverUdpServer, service,
+        notifyConnecting(service.getServiceName());
+
+        final WifiAwareUdpClient.UdpConnect connect = new WifiAwareUdpClient.UdpConnect(context);
+        udpConnect = connect;
+
+        if (currentPassphrase != null) {
+            connect.getTransport().setPskPassphrase(currentPassphrase);
+        }
+
+        connect.connect(discoverUdpServer, service,
                 new WifiAwareUdpClient.UdpConnect.UdpCallback() {
 
             @Override
@@ -217,12 +239,24 @@ public class WifiAwareController {
 
             @Override
             public void onError(String error) {
+                releaseConnect(connect);
                 notifyConnectionFailed(error);
             }
 
             @Override
             public void onDisconnected() {
+                releaseConnect(connect);
                 notifyDisconnected();
+            }
+        });
+    }
+
+    /** Drops a finished connection so a new connect is allowed. */
+    private void releaseConnect(WifiAwareUdpClient.UdpConnect connect) {
+        mainHandler.post(() -> {
+            if (udpConnect == connect) {
+                udpConnect = null;
+                connect.release();
             }
         });
     }
@@ -277,8 +311,106 @@ public class WifiAwareController {
         }
     }
 
+    public boolean isServerRunning() {
+        return udpServer != null;
+    }
+
+    /**
+     * Publish a UDP echo server. Received datagrams go to onUdpMessageReceived().
+     *
+     * @param passphrase NDP passphrase, or null for an open datapath
+     */
+    public void startServer(String passphrase, String serviceType, String subtype, String protocol,
+                            String instanceName, int port) {
+        if (udpServer != null) {
+            Log.w(TAG, "startServer: server already running, ignored");
+            return;
+        }
+        if (wifiAwareManager == null) {
+            notifyServerFailed("WiFi Aware is not supported on this device");
+            return;
+        }
+        String[] missing = WifiAwarePermissions.missing(context);
+        if (missing.length > 0) {
+            notifyServerFailed("Missing permissions: " + String.join(", ", missing)
+                    + " (open the app and grant them)");
+            return;
+        }
+        if (wifiAwareSession != null) {
+            startUdpServer(passphrase, serviceType, subtype, protocol, instanceName, port);
+            return;
+        }
+        try {
+            wifiAwareManager.attach(new AttachCallback() {
+                @Override
+                public void onAttached(WifiAwareSession session) {
+                    wifiAwareSession = session;
+                    startUdpServer(passphrase, serviceType, subtype, protocol, instanceName, port);
+                }
+
+                @Override
+                public void onAttachFailed() {
+                    notifyServerFailed("WiFi Aware attach failed");
+                }
+            }, null, mainHandler);
+        } catch (SecurityException e) {
+            notifyServerFailed("Permission denied");
+        }
+    }
+
+    private void startUdpServer(String passphrase, String serviceType, String subtype,
+                                String protocol, String instanceName, int port) {
+        final WifiAwareUdpServer server = new WifiAwareUdpServer(context, wifiAwareSession);
+        udpServer = server;
+        server.start(serviceType, subtype, protocol, instanceName, port, passphrase,
+                new WifiAwareUdpServer.ServerCallback() {
+            @Override
+            public void onStarted(String nanServiceName) {
+                post(l -> l.onServerStarted(nanServiceName));
+            }
+
+            @Override
+            public void onStartFailed(String reason) {
+                mainHandler.post(() -> {
+                    if (udpServer == server) udpServer = null;
+                });
+                notifyServerFailed(reason);
+            }
+
+            @Override
+            public void onClientConnected(Inet6Address peerIpv6) {
+                post(l -> l.onServerClientConnected(peerIpv6));
+            }
+
+            @Override
+            public void onClientDisconnected() {
+                post(WifiAwareStateListener::onServerClientDisconnected);
+            }
+
+            @Override
+            public void onMessageReceived(String message) {
+                notifyUdpMessageReceived(message);
+            }
+
+            @Override
+            public void onStopped() {
+                post(WifiAwareStateListener::onServerStopped);
+            }
+        });
+    }
+
+    public void stopServer() {
+        if (udpServer != null) {
+            WifiAwareUdpServer server = udpServer;
+            udpServer = null;
+            server.stop();
+        }
+    }
+
     public void disconnect() {
         Log.d(TAG, "disconnect: Starting cleanup...");
+
+        stopServer();
 
         if (connectivityManager != null) {
             connectivityManager.bindProcessToNetwork(null);
@@ -306,6 +438,17 @@ public class WifiAwareController {
     }
 
     // --- Notification Helpers (running on main thread) ---
+
+    private void post(java.util.function.Consumer<WifiAwareStateListener> event) {
+        mainHandler.post(() -> {
+            for (WifiAwareStateListener listener : listeners) event.accept(listener);
+        });
+    }
+
+    private void notifyServerFailed(String reason) {
+        Log.e(TAG, "Server failed: " + reason);
+        post(l -> l.onServerFailed(reason));
+    }
 
     private void notifyDiscoveryStarted() {
         mainHandler.post(() -> {

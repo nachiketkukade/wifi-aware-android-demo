@@ -81,7 +81,7 @@ actions. The app uses IPv6 link-local addresses over the NAN network.
 
 ## Command Line Interface (CLI)
 
-The `AdbAutomationService` receiver supports discovery, connection, TCP, and iperf commands:
+The `AdbAutomationService` receiver supports discovery, connection, TCP, iperf and server commands:
 
 ```bash
 adb shell am broadcast -a com.example.esp_wifi_demo.START_DISCOVERY \
@@ -102,4 +102,19 @@ adb shell am broadcast -a com.example.esp_wifi_demo.SEND_TCP \
 adb shell am broadcast -a com.example.esp_wifi_demo.RUN_IPERF
 
 adb shell am broadcast -a com.example.esp_wifi_demo.DISCONNECT
+
+adb shell am broadcast -a com.example.esp_wifi_demo.START_SERVER \
+    --es passphrase "password" \
+    --es instance_name "Android UDP Server" \
+    --ei port 3333
+
+adb shell am broadcast -a com.example.esp_wifi_demo.STOP_SERVER
 ```
+
+Discovery and the server use the service name `_<subtype>._sub._<service_type>._<protocol>`,
+e.g. `_android._sub._ESP-Demo._udp`, which ESP uses in Android mode. The subtype defaults to
+`android`; pass `--es subtype ""` for the plain `_<service_type>._<protocol>`.
+
+`START_SERVER` publishes a UDP echo server: it answers the client's follow-up with the port and
+accepts its datapath (secured when `passphrase` is set). Received datagrams are echoed back as
+`OK: <message>`.
